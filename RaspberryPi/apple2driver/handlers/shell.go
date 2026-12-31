@@ -1,9 +1,3 @@
-// Copyright Terence J. Boldt (c)2020-2024
-// Use of this source code is governed by an MIT
-// license that can be found in the LICENSE file.
-
-// This file contains the handler for executing Linux shell
-
 package handlers
 
 import (
@@ -11,13 +5,14 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"sync"
 
 	"github.com/creack/pty"
 )
 
-// ShellCommand handles requests for the Apple II executing a Linux shell
 func ShellCommand() {
-	fmt.Printf("Shell started\n")
+	fmt.Println("Shell started")
+
 	cmd := exec.Command("bash", "-i")
 	cmd.Env = append(os.Environ(),
 		"TERM=vt100",
@@ -25,90 +20,105 @@ func ShellCommand() {
 		"COLUMNS=79",
 	)
 
-	var ws pty.Winsize
-	ws.Cols = 79
-	ws.Rows = 24
-	ws.X = 0
-	ws.Y = 0
-
-	ptmx, _ := pty.StartWithSize(cmd, &ws)
-	defer func() { _ = ptmx.Close() }()
-
-	outputComplete := make(chan bool)
-	inputComplete := make(chan bool)
-	userCancelled := make(chan bool)
-
-	go ptyIn(ptmx, outputComplete, inputComplete, userCancelled)
-	go ptyOut(ptmx, outputComplete, userCancelled)
-
-	for {
-		select {
-		case <-outputComplete:
-			fmt.Printf("Shell output complete\n")
-			outputComplete <- true
-			ptmx.Close()
-			cmd.Wait()
-			comm.WriteByte(0)
-//			return
-			break
-		case <-userCancelled:
-			fmt.Printf("User cancelled, killing process\n")
-			ptmx.Close()
-			cmd.Process.Kill()
-//			comm.WriteByte(0)
-			return
-		case <-inputComplete:
-			fmt.Printf("Shell input complete\n")
-			ptmx.Close()
-			cmd.Wait()
-			comm.WriteByte(0)
-			return
-		}
+	ws := pty.Winsize{
+		Cols: 79,
+		Rows: 24,
 	}
-}
 
-func ptyOut(stdout io.ReadCloser, outputComplete chan bool, userCancelled chan bool) {
-	for {
-		select {
-		case <-userCancelled:
-			fmt.Printf("User Cancelled stdout\n")
-			stdout.Close()
-			return
-		default:
-			bb := make([]byte, 1)
-			n, err := stdout.Read(bb)
-			if err != nil {
-				stdout.Close()
-				outputComplete <- true
-				fmt.Printf("stdout closed\n")
+	ptmx, err := pty.StartWithSize(cmd, &ws)
+	if err != nil {
+		fmt.Printf("Shell startup failed: %v\n", err)
+		comm.WriteByte(0)
+		return
+	}
+
+	done := make(chan struct{})
+	outputComplete := make(chan struct{}, 1)
+	userCancelled := make(chan struct{}, 1)
+
+	var workers sync.WaitGroup
+	workers.Add(2)
+
+	go func() {
+		defer workers.Done()
+		var b [1]byte
+
+		for {
+			select {
+			case <-done:
 				return
-			} else if n > 0 {
-				b := bb[0]
-				comm.SendCharacter(b)
+			default:
 			}
-		}
-	}
-}
 
-func ptyIn(stdin io.WriteCloser, done chan bool, inputComplete chan bool, userCancelled chan bool) {
-	for {
-		select {
-		case <-done:
-			stdin.Close()
-			inputComplete <- true
-			fmt.Printf("stdin closed\n")
-			return
-		default:
-			s, err := comm.ReadCharacter()
-			if err == nil {
-				if s == string(byte(0x00)) {
-					stdin.Close()
-					userCancelled <- true
-					fmt.Printf("\nUser cancelled stdin\n")
+			n, err := ptmx.Read(b[:])
+
+			if n > 0 {
+				select {
+				case <-done:
 					return
+				default:
+					comm.SendCharacter(b[0])
 				}
-				io.WriteString(stdin, string(s))
+			}
+
+			if err != nil {
+				outputComplete <- struct{}{}
+				return
 			}
 		}
+	}()
+
+	go func() {
+		defer workers.Done()
+
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+
+			s, err := comm.ReadCharacter()
+			if err != nil {
+				continue
+			}
+
+			if s == "\x00" {
+				userCancelled <- struct{}{}
+				return
+			}
+
+			if _, err := io.WriteString(ptmx, s); err != nil {
+				return
+			}
+		}
+	}()
+
+	cancelled := false
+
+	select {
+	case <-outputComplete:
+		fmt.Println("Shell output complete")
+	case <-userCancelled:
+		fmt.Println("User cancelled shell")
+		cancelled = true
 	}
+
+	close(done)
+
+	if cancelled {
+		_ = cmd.Process.Kill()
+	}
+
+	_ = ptmx.Close()
+	workers.Wait()
+	_ = cmd.Wait()
+
+	{
+		if err := comm.WriteByte(0); err != nil {
+			fmt.Printf("Shell synchronization failed: %v\n", err)
+		}
+	}
+
+	fmt.Println("Shell session cleaned up")
 }

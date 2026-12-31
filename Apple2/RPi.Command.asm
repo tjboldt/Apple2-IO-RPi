@@ -52,7 +52,7 @@ ESC = $9b
 
  .org $2000
 ; Find Apple2-IO-RPi card
- ldx #$06
+ ldx #$07
  ldy #$09
 CheckIdBytes:
  lda $C700,y ; !! Self modifying code
@@ -85,7 +85,6 @@ PrintCardFound:
  iny
  bne PrintCardFound
 PrintCardNumber:
- inx
  txa
  jsr PrintHex
  lda #$8D

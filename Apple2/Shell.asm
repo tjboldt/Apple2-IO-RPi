@@ -168,26 +168,45 @@ clearScreen:
  jmp DumpOutput
 setColumn:
  jsr GetByte
+ cmp #80
+ bcc columnValid
+ lda #79
+columnValid:
  sta htab
  sta htab80
  jsr SetCursor
  jmp DumpOutput
 setRow:
  jsr GetByte
+ cmp #24
+ bcc rowValid
+ lda #23
+rowValid:
  sta vtab
  jsr BasCalc
  jsr SetCursor
  jmp DumpOutput
 setTop:
  jsr GetByte
+ cmp #24
+ bcc topValid
+ lda #23
+topValid:
  sta $22
  jmp DumpOutput
 setBottom:
  jsr GetByte
+ cmp #25
+ bcc bottomValid
+ lda #24
+bottomValid:
  sta $23
  jmp DumpOutput
 moveUp:
+ lda vtab
+ beq moveUpDone
  dec vtab
+moveUpDone:
  lda vtab
  jsr BasCalc
  jsr SetCursor
